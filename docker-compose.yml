@@ -1,0 +1,124 @@
+name: platform
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: platform_dev_password
+      POSTGRES_DB: platform
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U platform -d platform']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # تشغيل migrations كخطوة منفصلة قبل بدء API/Worker — يضمن أن
+  # الـ schema مُطبَّقة فعليًا قبل أي اتصال، بدل الاعتماد على ترتيب
+  # سباق (race) بين تشغيل الخدمة الأولى وتطبيق الـ migration.
+  migrate:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.api
+      target: build
+    command: sh -c "cd /repo/packages/database && npx prisma migrate deploy"
+    environment:
+      DATABASE_URL: postgresql://platform:platform_dev_password@postgres:5432/platform?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.api
+    restart: unless-stopped
+    ports:
+      - '4000:4000'
+    environment:
+      DATABASE_URL: postgresql://platform:platform_dev_password@postgres:5432/platform?schema=public
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET must be set in .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set in .env}
+      PORT: 4000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.worker
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://platform:platform_dev_password@postgres:5432/platform?schema=public
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.web
+    restart: unless-stopped
+    ports:
+      - '3000:3000'
+    environment:
+      # يُستخدم من middleware.ts للوصول لـ NestJS API من داخل شبكة
+      # Docker الداخلية — اسم الخدمة "api" يُحل تلقائيًا عبر DNS
+      # الخاص بـ Docker Compose، بدون الحاجة لـ localhost أو IP ثابت.
+      INTERNAL_API_URL: http://api:4000
+      # يُستخدم من Server Components (api-client.ts) — يجب أن يكون
+      # قابلًا للوصول من المتصفح أيضًا إن استُخدم لاحقًا بجلب من
+      # العميل، لذا "api:4000" غير مناسب هنا (لا يُحل من خارج شبكة
+      # Docker) — يُستخدم localhost:4000 بافتراض أن منفذ 4000 مُعرَّض
+      # لمضيف الجهاز عبر "ports" بخدمة api. عدّل هذا القيمة إذا
+      # تغيّرت طريقة الوصول للـ API بالنشر الفعلي.
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+      NEXT_PUBLIC_SITE_DOMAIN: localhost:3000
+    depends_on:
+      - api
+
+  admin:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.admin
+    restart: unless-stopped
+    ports:
+      - '3001:3001'
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+      NEXT_PUBLIC_SITE_DOMAIN: localhost:3000
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+  redis_data:

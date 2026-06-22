@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1
+
+# ---- Base: تثبيت مشترك ----
+FROM node:20-alpine AS base
+WORKDIR /repo
+RUN npm install -g pnpm@9
+
+# ---- Dependencies: ينسخ فقط ملفات الباكدج لتفعيل Docker layer caching ----
+FROM base AS deps
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* ./
+COPY apps/api/package.json apps/api/package.json
+COPY packages/database/package.json packages/database/package.json
+# ملاحظة صريحة: --frozen-lockfile (الوضع الموصى به للـ CI/الإنتاج)
+# غير مُستخدَم هنا عمدًا لأن pnpm-lock.yaml لم يُنشأ بعد فعليًا —
+# هذا المشروع لم يُشغَّل عبر "pnpm install" حقيقي ولو مرة واحدة
+# (لا يوجد اتصال شبكة بالبيئة التي بُني فيها الكود). أول تشغيل
+# لـ "docker compose build" سيولّد lockfile تلقائيًا هنا. بعد أول
+# build ناجح، يُستحسن بشدة commit للـ pnpm-lock.yaml الناتج،
+# والتحويل لـ --frozen-lockfile بهذا السطر لضمان بناءات قابلة
+# للتكرار (reproducible builds).
+RUN pnpm install --filter @platform/api... --filter @platform/database
+
+# ---- Build: ينسخ الكود كامل ويبني ----
+FROM deps AS build
+COPY packages/database packages/database
+COPY apps/api apps/api
+RUN pnpm --filter @platform/database exec prisma generate
+RUN pnpm --filter @platform/api build
+
+# ---- Runtime: صورة نهائية صغيرة، بدون أدوات بناء ----
+FROM node:20-alpine AS runtime
+WORKDIR /repo
+ENV NODE_ENV=production
+RUN npm install -g pnpm@9
+
+COPY --from=build /repo/node_modules ./node_modules
+COPY --from=build /repo/apps/api/node_modules ./apps/api/node_modules
+COPY --from=build /repo/apps/api/dist ./apps/api/dist
+COPY --from=build /repo/apps/api/package.json ./apps/api/package.json
+COPY --from=build /repo/packages/database ./packages/database
+
+WORKDIR /repo/apps/api
+EXPOSE 4000
+CMD ["node", "dist/main.js"]

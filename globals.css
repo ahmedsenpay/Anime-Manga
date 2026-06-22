@@ -1,0 +1,76 @@
+/* ====================================================================
+   نظام التصميم — مستوحى من شريط الفيلم السينمائي (أنمي) وصفحة
+   المانجا المطبوعة (مانجا/نوفيل). خلفية شبه-سوداء دافئة (ليست
+   سوداء بحتة)، لون مميز واحد (أحمر-برتقالي محروق مستوحى من أختام
+   النشر اليابانية، وليس نيون)، عنصر "الختم" المميز كبصمة بصرية
+   متكررة عبر بطاقات المحتوى.
+   ==================================================================== */
+
+@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap');
+
+:root {
+  /* لون: خلفية دافئة شبه-سوداء، ليست #000 بحتة */
+  --color-bg: #15120f;
+  --color-bg-raised: #1c1812;
+  --color-bg-overlay: #211c15;
+
+  --color-text: #f2ede4;
+  --color-text-muted: #8a8275;
+  --color-text-faint: #5c564a;
+
+  /* اللون المميز: أحمر-برتقالي محروق، مستوحى من أختام hanko اليابانية */
+  --color-accent: #e8491d;
+  --color-accent-hover: #ff5a2a;
+
+  --color-border: #2a251e;
+  --color-border-strong: #3a332a;
+
+  /* ألوان نوع المحتوى — تستخدم فقط على عنصر "الختم"، لا تُستخدم كألوان واجهة عامة */
+  --stamp-anime: #e8491d;
+  --stamp-manga: #2f8f6e;
+  --stamp-novel: #4a6fa5;
+
+  --font-display: 'Bebas Neue', sans-serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  --radius: 2px;
+  --container-max: 1320px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  padding: 0;
+  margin: 0;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

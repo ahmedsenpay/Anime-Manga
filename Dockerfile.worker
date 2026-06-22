@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1
+#
+# نفس بناء API تمامًا (نفس الكود base، نفس dist/) — الفرق الوحيد
+# هو نقطة الدخول (worker.js بدل main.js)، تمامًا حسب القرار
+# المعماري المعتمد بـ Phase 1: نفس الـ codebase، entrypoint مختلف،
+# container منفصل، بدون أي HTTP port مفتوح.
+
+FROM node:20-alpine AS base
+WORKDIR /repo
+RUN npm install -g pnpm@9
+
+FROM base AS deps
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* ./
+COPY apps/api/package.json apps/api/package.json
+COPY packages/database/package.json packages/database/package.json
+# راجع نفس الملاحظة بـ Dockerfile.api حول غياب pnpm-lock.yaml حاليًا.
+RUN pnpm install --filter @platform/api... --filter @platform/database
+
+FROM deps AS build
+COPY packages/database packages/database
+COPY apps/api apps/api
+RUN pnpm --filter @platform/database exec prisma generate
+RUN pnpm --filter @platform/api build
+
+FROM node:20-alpine AS runtime
+WORKDIR /repo
+ENV NODE_ENV=production
+RUN npm install -g pnpm@9
+
+COPY --from=build /repo/node_modules ./node_modules
+COPY --from=build /repo/apps/api/node_modules ./apps/api/node_modules
+COPY --from=build /repo/apps/api/dist ./apps/api/dist
+COPY --from=build /repo/apps/api/package.json ./apps/api/package.json
+COPY --from=build /repo/packages/database ./packages/database
+
+WORKDIR /repo/apps/api
+# لا EXPOSE هنا عمدًا — هذا الـ process لا يستقبل أي طلب HTTP،
+# فقط يستهلك BullMQ queues.
+CMD ["node", "dist/worker.js"]
