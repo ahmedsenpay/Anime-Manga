@@ -1,0 +1,17 @@
+{
+  "name": "platform-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@9.7.0",
+  "scripts": {
+    "dev:api": "pnpm --filter @platform/api start:dev",
+    "dev:web": "pnpm --filter @platform/web dev",
+    "build": "turbo run build",
+    "db:generate": "pnpm --filter @platform/database generate",
+    "db:migrate:dev": "pnpm --filter @platform/database migrate:dev",
+    "db:studio": "pnpm --filter @platform/database studio"
+  },
+  "devDependencies": {
+    "turbo": "^2.1.1"
+  }
+}

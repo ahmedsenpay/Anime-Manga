@@ -1,0 +1,935 @@
+// ==========================================================================
+// PRISMA SCHEMA — Anime / Manga / Web Novel Platform
+// Phase 2 draft — for review only, not yet wired into the project
+// ==========================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================================================
+// ENUMS
+// ==========================================================================
+
+enum ContentType {
+  ANIME
+  MANGA
+  NOVEL
+}
+
+enum ContentStatus {
+  ONGOING
+  COMPLETED
+  HIATUS
+  CANCELLED
+  UPCOMING
+}
+
+enum UserRole {
+  USER
+  MODERATOR
+  EDITOR
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum ListStatus {
+  WATCHING
+  READING
+  PLAN_TO_CONSUME
+  COMPLETED
+  ON_HOLD
+  DROPPED
+}
+
+enum VideoServerType {
+  MP4_DIRECT
+  HLS_M3U8
+  DASH
+  IFRAME_EMBED
+}
+
+enum LicenseType {
+  EXCLUSIVE_LICENSE
+  NON_EXCLUSIVE_LICENSE
+  PARTNER_SYNDICATION
+  ORIGINAL_UPLOAD
+  PUBLIC_DOMAIN
+  CREATIVE_COMMONS
+}
+
+enum IngestionStatus {
+  PENDING
+  RUNNING
+  SUCCESS
+  PARTIAL_FAILURE
+  FAILED
+}
+
+enum NotificationType {
+  NEW_EPISODE
+  NEW_CHAPTER
+  COMMENT_REPLY
+  REVIEW_REPLY
+  FOLLOW
+  ACHIEVEMENT_UNLOCKED
+  SYSTEM_ANNOUNCEMENT
+}
+
+// ==========================================================================
+// MULTI-TENANCY
+// ==========================================================================
+
+/// A single managed site/domain (e.g. MangaHe, MangaTor). All content and
+/// config tables relate back to this so one DB + one codebase can run
+/// multiple branded sites from a single admin panel.
+model Site {
+  id        String   @id @default(cuid())
+  name      String
+  domain    String   @unique
+  isActive  Boolean  @default(true)
+  themeConfig Json?  // per-site branding/theme overrides
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  settings        SiteSetting[]
+  animes          Anime[]
+  mangas          Manga[]
+  novels          Novel[]
+  users           User[]
+  seoRedirects    SeoRedirect[]
+  ingestionSources IngestionSource[]
+  genres          Genre[]
+  tags            Tag[]
+  badges          Badge[]
+  announcements   Notification[] @relation("SiteAnnouncements")
+
+  @@index([domain])
+  @@map("sites")
+}
+
+/// Arbitrary site-scoped key/value config (feature flags, footer text, etc.)
+model SiteSetting {
+  id      String @id @default(cuid())
+  siteId  String
+  site    Site   @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  key     String
+  value   Json
+
+  @@unique([siteId, key])
+  @@map("site_settings")
+}
+
+// ==========================================================================
+// SHARED TAXONOMY (site-scoped)
+// ==========================================================================
+
+model Genre {
+  id     String @id @default(cuid())
+  siteId String
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  name   String
+  slug   String
+
+  animeLinks AnimeGenre[]
+  mangaLinks MangaGenre[]
+  novelLinks NovelGenre[]
+
+  @@unique([siteId, slug])
+  @@index([siteId])
+  @@map("genres")
+}
+
+model Tag {
+  id     String @id @default(cuid())
+  siteId String
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  name   String
+  slug   String
+
+  animeLinks AnimeTag[]
+  mangaLinks MangaTag[]
+  novelLinks NovelTag[]
+
+  @@unique([siteId, slug])
+  @@index([siteId])
+  @@map("tags")
+}
+
+// ==========================================================================
+// ANIME MODULE
+// ==========================================================================
+
+model Anime {
+  id              String        @id @default(cuid())
+  siteId          String
+  site            Site          @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  slug            String
+  title           String
+  alternativeTitles String[]    @default([])
+  description     String        @db.Text
+  status          ContentStatus @default(ONGOING)
+  releaseYear     Int?
+  studio          String?
+
+  coverImageId    String?       @unique
+  coverImage      MediaAsset?   @relation("AnimeCover", fields: [coverImageId], references: [id])
+  bannerImageId   String?       @unique
+  bannerImage     MediaAsset?   @relation("AnimeBanner", fields: [bannerImageId], references: [id])
+
+  // SEO
+  metaTitle       String?
+  metaDescription String?
+
+  // Denormalized counters, kept in sync via BullMQ jobs — avoids
+  // expensive COUNT()/SUM() queries on every page render.
+  viewCount       BigInt        @default(0)
+  favoriteCount   Int           @default(0)
+  avgRating       Float         @default(0)
+  ratingCount     Int           @default(0)
+
+  // [Phase 6 addition — Search/Trending module] Weighted score:
+  // views (50%) + favorites (20%) + completion rate (20%) + recent
+  // activity (10%), recalculated periodically by the trending
+  // worker. Added on top of the Phase 2 approved schema, not part
+  // of the original design — flagged explicitly per project convention.
+  trendingScore   Float         @default(0)
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  episodes        Episode[]
+  genres          AnimeGenre[]
+  tags            AnimeTag[]
+  reviews         Review[]      @relation("AnimeReviews")
+  comments        Comment[]     @relation("AnimeComments")
+  history         WatchHistory[]
+  bookmarks       Bookmark[]    @relation("AnimeBookmarks")
+  listEntries     ListEntry[]   @relation("AnimeListEntries")
+  ingestionLogs   IngestionLog[] @relation("AnimeIngestionLogs")
+
+  @@unique([siteId, slug])
+  @@index([siteId, status])
+  @@index([siteId, releaseYear])
+  @@index([siteId, trendingScore])
+  @@map("animes")
+}
+
+model AnimeGenre {
+  animeId String
+  anime   Anime  @relation(fields: [animeId], references: [id], onDelete: Cascade)
+  genreId String
+  genre   Genre  @relation(fields: [genreId], references: [id], onDelete: Cascade)
+
+  @@id([animeId, genreId])
+  @@index([genreId])
+  @@map("anime_genres")
+}
+
+model AnimeTag {
+  animeId String
+  anime   Anime  @relation(fields: [animeId], references: [id], onDelete: Cascade)
+  tagId   String
+  tag     Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([animeId, tagId])
+  @@index([tagId])
+  @@map("anime_tags")
+}
+
+model Episode {
+  id            String   @id @default(cuid())
+  animeId       String
+  anime         Anime    @relation(fields: [animeId], references: [id], onDelete: Cascade)
+
+  number        Float    // float to allow specials like 12.5
+  title         String?
+  synopsis      String?  @db.Text
+  thumbnailId   String?  @unique
+  thumbnail     MediaAsset? @relation(fields: [thumbnailId], references: [id])
+
+  durationSeconds Int?
+  releaseDate   DateTime?
+  viewCount     BigInt   @default(0)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  servers       Server[]
+  subtitles     Subtitle[]
+  history       WatchHistory[]
+
+  @@unique([animeId, number])
+  @@index([animeId])
+  @@map("episodes")
+}
+
+/// One playable mirror/source for an episode. Multiple servers per
+/// episode are supported (different hosts, qualities, languages).
+model Server {
+  id          String          @id @default(cuid())
+  episodeId   String
+  episode     Episode         @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+
+  serverName  String          // e.g. "Server 1 (EN Sub)"
+  type        VideoServerType
+  url         String          @db.Text // direct mp4/m3u8 URL or iframe src
+  quality     String?         // e.g. "1080p"
+  language    String?         // e.g. "en-sub", "en-dub"
+  priority    Int             @default(0) // ordering for default playback
+  isActive    Boolean         @default(true)
+
+  // Licensing/rights trail for this specific stream source
+  mediaAssetId String?        @unique
+  mediaAsset   MediaAsset?    @relation(fields: [mediaAssetId], references: [id])
+
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([episodeId, priority])
+  @@map("servers")
+}
+
+model Subtitle {
+  id         String  @id @default(cuid())
+  episodeId  String
+  episode    Episode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+
+  language   String  // ISO 639-1, e.g. "en", "es"
+  label      String  // e.g. "English"
+  url        String  @db.Text // .vtt/.srt URL
+  isDefault  Boolean @default(false)
+
+  @@index([episodeId])
+  @@map("subtitles")
+}
+
+// ==========================================================================
+// MANGA MODULE
+// ==========================================================================
+
+model Manga {
+  id                String        @id @default(cuid())
+  siteId            String
+  site              Site          @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  slug              String
+  title             String
+  alternativeTitles String[]      @default([])
+  description       String        @db.Text
+  status            ContentStatus @default(ONGOING)
+  author            String?
+  artist            String?
+  releaseYear       Int?
+
+  coverImageId      String?       @unique
+  coverImage        MediaAsset?   @relation("MangaCover", fields: [coverImageId], references: [id])
+
+  metaTitle         String?
+  metaDescription   String?
+
+  viewCount         BigInt        @default(0)
+  favoriteCount     Int           @default(0)
+  avgRating         Float         @default(0)
+  ratingCount       Int           @default(0)
+
+  // [Phase 6 addition — Search/Trending module] see Anime.trendingScore
+  trendingScore     Float         @default(0)
+
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  chapters          MangaChapter[]
+  genres            MangaGenre[]
+  tags              MangaTag[]
+  reviews           Review[]      @relation("MangaReviews")
+  comments          Comment[]     @relation("MangaComments")
+  history           ReadHistory[] @relation("MangaReadHistory")
+  bookmarks         Bookmark[]    @relation("MangaBookmarks")
+  listEntries       ListEntry[]   @relation("MangaListEntries")
+  ingestionLogs     IngestionLog[] @relation("MangaIngestionLogs")
+
+  @@unique([siteId, slug])
+  @@index([siteId, status])
+  @@index([siteId, trendingScore])
+  @@map("mangas")
+}
+
+model MangaGenre {
+  mangaId String
+  manga   Manga  @relation(fields: [mangaId], references: [id], onDelete: Cascade)
+  genreId String
+  genre   Genre  @relation(fields: [genreId], references: [id], onDelete: Cascade)
+
+  @@id([mangaId, genreId])
+  @@index([genreId])
+  @@map("manga_genres")
+}
+
+model MangaTag {
+  mangaId String
+  manga   Manga  @relation(fields: [mangaId], references: [id], onDelete: Cascade)
+  tagId   String
+  tag     Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([mangaId, tagId])
+  @@index([tagId])
+  @@map("manga_tags")
+}
+
+model MangaChapter {
+  id          String   @id @default(cuid())
+  mangaId     String
+  manga       Manga    @relation(fields: [mangaId], references: [id], onDelete: Cascade)
+
+  number      Float
+  title       String?
+  releaseDate DateTime?
+  viewCount   BigInt   @default(0)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  pages       MangaPage[]
+  history     ReadHistory[] @relation("MangaChapterHistory")
+
+  @@unique([mangaId, number])
+  @@index([mangaId])
+  @@map("manga_chapters")
+}
+
+model MangaPage {
+  id            String       @id @default(cuid())
+  chapterId     String
+  chapter       MangaChapter @relation(fields: [chapterId], references: [id], onDelete: Cascade)
+
+  pageNumber    Int
+  mediaAssetId  String       @unique
+  mediaAsset    MediaAsset   @relation(fields: [mediaAssetId], references: [id])
+
+  @@unique([chapterId, pageNumber])
+  @@map("manga_pages")
+}
+
+// ==========================================================================
+// NOVEL MODULE
+// ==========================================================================
+
+model Novel {
+  id                String        @id @default(cuid())
+  siteId            String
+  site              Site          @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  slug              String
+  title             String
+  alternativeTitles String[]      @default([])
+  description       String        @db.Text
+  status            ContentStatus @default(ONGOING)
+  author            String?
+  releaseYear       Int?
+
+  coverImageId      String?       @unique
+  coverImage        MediaAsset?   @relation("NovelCover", fields: [coverImageId], references: [id])
+
+  metaTitle         String?
+  metaDescription   String?
+
+  viewCount         BigInt        @default(0)
+  favoriteCount     Int           @default(0)
+  avgRating         Float         @default(0)
+  ratingCount       Int           @default(0)
+
+  // [Phase 6 addition — Search/Trending module] see Anime.trendingScore
+  trendingScore     Float         @default(0)
+
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  chapters          NovelChapter[]
+  genres            NovelGenre[]
+  tags              NovelTag[]
+  reviews           Review[]      @relation("NovelReviews")
+  comments          Comment[]     @relation("NovelComments")
+  history           ReadHistory[] @relation("NovelReadHistory")
+  bookmarks         Bookmark[]    @relation("NovelBookmarks")
+  listEntries       ListEntry[]   @relation("NovelListEntries")
+  ingestionLogs     IngestionLog[] @relation("NovelIngestionLogs")
+
+  @@unique([siteId, slug])
+  @@index([siteId, status])
+  @@index([siteId, trendingScore])
+  @@map("novels")
+}
+
+model NovelGenre {
+  novelId String
+  novel   Novel  @relation(fields: [novelId], references: [id], onDelete: Cascade)
+  genreId String
+  genre   Genre  @relation(fields: [genreId], references: [id], onDelete: Cascade)
+
+  @@id([novelId, genreId])
+  @@index([genreId])
+  @@map("novel_genres")
+}
+
+model NovelTag {
+  novelId String
+  novel   Novel  @relation(fields: [novelId], references: [id], onDelete: Cascade)
+  tagId   String
+  tag     Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([novelId, tagId])
+  @@index([tagId])
+  @@map("novel_tags")
+}
+
+model NovelChapter {
+  id          String   @id @default(cuid())
+  novelId     String
+  novel       Novel    @relation(fields: [novelId], references: [id], onDelete: Cascade)
+
+  number      Float
+  title       String?
+  // Novel body text is stored directly (licensed text content),
+  // not as an external image array like manga.
+  content     String   @db.Text
+  wordCount   Int?
+  releaseDate DateTime?
+  viewCount   BigInt   @default(0)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  history     ReadHistory[] @relation("NovelChapterHistory")
+
+  @@unique([novelId, number])
+  @@index([novelId])
+  @@map("novel_chapters")
+}
+
+// ==========================================================================
+// USER & AUTH
+// ==========================================================================
+
+model User {
+  id            String   @id @default(cuid())
+  siteId        String   // home/registration site
+  site          Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  username      String
+  email         String
+  passwordHash  String
+  avatarId      String?  @unique
+  avatar        MediaAsset? @relation("UserAvatar", fields: [avatarId], references: [id])
+  role          UserRole @default(USER)
+
+  isEmailVerified Boolean @default(false)
+  isBanned        Boolean @default(false)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  watchHistory  WatchHistory[]
+  readHistory   ReadHistory[]
+  bookmarks     Bookmark[]
+  listEntries   ListEntry[]
+  reviews       Review[]
+  comments      Comment[]
+  notifications Notification[] @relation("UserNotifications")
+
+  following     Follow[]  @relation("Follower")
+  followers     Follow[]  @relation("Followed")
+
+  userXp        UserXp?
+  userBadges    UserBadge[]
+
+  @@unique([siteId, username])
+  @@unique([siteId, email])
+  @@index([siteId])
+  @@map("users")
+}
+
+model Follow {
+  id          String   @id @default(cuid())
+  followerId  String
+  follower    User     @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  followingId String
+  following   User     @relation("Followed", fields: [followingId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  @@unique([followerId, followingId])
+  @@index([followingId])
+  @@map("follows")
+}
+
+// ==========================================================================
+// HISTORY, BOOKMARKS, LISTS
+// (Anime uses WatchHistory; Manga/Novel use ReadHistory, since "progress"
+//  means an episode timestamp for one and a page/scroll position for
+//  the other. Bookmark and ListEntry are shared across all three types
+//  via discriminated nullable FKs.)
+// ==========================================================================
+
+model WatchHistory {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  animeId       String
+  anime         Anime    @relation(fields: [animeId], references: [id], onDelete: Cascade)
+  episodeId     String
+  episode       Episode  @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+
+  progressSeconds Int    @default(0)
+  durationSeconds Int?
+  completed       Boolean @default(false)
+
+  updatedAt     DateTime @updatedAt
+
+  @@unique([userId, episodeId])
+  @@index([userId, updatedAt])
+  @@index([animeId])
+  @@map("watch_history")
+}
+
+model ReadHistory {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  contentType     ContentType
+  mangaId         String?
+  manga           Manga?       @relation("MangaReadHistory", fields: [mangaId], references: [id], onDelete: Cascade)
+  mangaChapterId  String?
+  mangaChapter    MangaChapter? @relation("MangaChapterHistory", fields: [mangaChapterId], references: [id], onDelete: Cascade)
+  novelId         String?
+  novel           Novel?       @relation("NovelReadHistory", fields: [novelId], references: [id], onDelete: Cascade)
+  novelChapterId  String?
+  novelChapter    NovelChapter? @relation("NovelChapterHistory", fields: [novelChapterId], references: [id], onDelete: Cascade)
+
+  // page index for manga, scroll % or char offset for novels
+  progressValue   Int      @default(0)
+  completed       Boolean  @default(false)
+
+  updatedAt       DateTime @updatedAt
+
+  @@unique([userId, mangaChapterId])
+  @@unique([userId, novelChapterId])
+  @@index([userId, updatedAt])
+  @@index([mangaId])
+  @@index([novelId])
+  @@map("read_history")
+}
+
+/// Generic bookmark across all three content types, discriminated by
+/// contentType with exactly one of animeId/mangaId/novelId populated.
+model Bookmark {
+  id        String      @id @default(cuid())
+  userId    String
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contentType ContentType
+
+  animeId   String?
+  anime     Anime?      @relation("AnimeBookmarks", fields: [animeId], references: [id], onDelete: Cascade)
+  mangaId   String?
+  manga     Manga?      @relation("MangaBookmarks", fields: [mangaId], references: [id], onDelete: Cascade)
+  novelId   String?
+  novel     Novel?      @relation("NovelBookmarks", fields: [novelId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime    @default(now())
+
+  @@unique([userId, animeId])
+  @@unique([userId, mangaId])
+  @@unique([userId, novelId])
+  @@index([userId])
+  @@map("bookmarks")
+}
+
+/// Tracking list entry (Watching / Reading / Completed / Dropped etc.)
+model ListEntry {
+  id          String      @id @default(cuid())
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contentType ContentType
+  status      ListStatus
+
+  animeId     String?
+  anime       Anime?      @relation("AnimeListEntries", fields: [animeId], references: [id], onDelete: Cascade)
+  mangaId     String?
+  manga       Manga?      @relation("MangaListEntries", fields: [mangaId], references: [id], onDelete: Cascade)
+  novelId     String?
+  novel       Novel?      @relation("NovelListEntries", fields: [novelId], references: [id], onDelete: Cascade)
+
+  score       Int?        // optional 1-10 user score
+  notes       String?
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@unique([userId, animeId])
+  @@unique([userId, mangaId])
+  @@unique([userId, novelId])
+  @@index([userId, status])
+  @@map("list_entries")
+}
+
+// ==========================================================================
+// REVIEWS & COMMENTS
+// ==========================================================================
+
+model Review {
+  id          String      @id @default(cuid())
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contentType ContentType
+
+  animeId     String?
+  anime       Anime?      @relation("AnimeReviews", fields: [animeId], references: [id], onDelete: Cascade)
+  mangaId     String?
+  manga       Manga?      @relation("MangaReviews", fields: [mangaId], references: [id], onDelete: Cascade)
+  novelId     String?
+  novel       Novel?      @relation("NovelReviews", fields: [novelId], references: [id], onDelete: Cascade)
+
+  rating      Int         // 1-10
+  title       String?
+  body        String      @db.Text
+  containsSpoilers Boolean @default(false)
+
+  helpfulCount Int        @default(0)
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@unique([userId, animeId])
+  @@unique([userId, mangaId])
+  @@unique([userId, novelId])
+  @@index([animeId])
+  @@index([mangaId])
+  @@index([novelId])
+  @@map("reviews")
+}
+
+model Comment {
+  id          String      @id @default(cuid())
+  userId      String
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contentType ContentType
+
+  animeId     String?
+  anime       Anime?      @relation("AnimeComments", fields: [animeId], references: [id], onDelete: Cascade)
+  mangaId     String?
+  manga       Manga?      @relation("MangaComments", fields: [mangaId], references: [id], onDelete: Cascade)
+  novelId     String?
+  novel       Novel?      @relation("NovelComments", fields: [novelId], references: [id], onDelete: Cascade)
+
+  parentId    String?
+  parent      Comment?    @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies     Comment[]   @relation("CommentReplies")
+
+  body        String      @db.Text
+  containsSpoilers Boolean @default(false)
+  isEdited    Boolean     @default(false)
+  isDeleted   Boolean     @default(false)
+
+  likeCount   Int         @default(0)
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([animeId, createdAt])
+  @@index([mangaId, createdAt])
+  @@index([novelId, createdAt])
+  @@index([parentId])
+  @@map("comments")
+}
+
+// ==========================================================================
+// NOTIFICATIONS
+// ==========================================================================
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String?          // null = site-wide announcement
+  user      User?            @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  siteId    String?
+  site      Site?            @relation("SiteAnnouncements", fields: [siteId], references: [id], onDelete: Cascade)
+
+  type      NotificationType
+  title     String
+  body      String?
+  link      String?          // deep link, e.g. /anime/slug/watch/12
+  isRead    Boolean          @default(false)
+
+  createdAt DateTime         @default(now())
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+// ==========================================================================
+// GAMIFICATION
+// ==========================================================================
+
+model UserXp {
+  userId    String   @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  totalXp   Int      @default(0)
+  level     Int      @default(1)
+  updatedAt DateTime @updatedAt
+
+  @@map("user_xp")
+}
+
+model Badge {
+  id          String   @id @default(cuid())
+  siteId      String
+  site        Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  name        String
+  description String
+  iconId      String?  @unique
+  icon        MediaAsset? @relation(fields: [iconId], references: [id])
+  // machine-readable rule key the worker checks against,
+  // e.g. "completed_100_anime", "wrote_50_reviews"
+  unlockCriteria String
+
+  userBadges  UserBadge[]
+
+  @@unique([siteId, name])
+  @@map("badges")
+}
+
+model UserBadge {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badgeId    String
+  badge      Badge    @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+  unlockedAt DateTime @default(now())
+
+  @@unique([userId, badgeId])
+  @@index([userId])
+  @@map("user_badges")
+}
+
+// ==========================================================================
+// SEO REDIRECT LEDGER (Zero-Drop Indexing)
+// ==========================================================================
+
+/// Maps every legacy indexed URL to its new canonical slug. Looked up by
+/// the edge middleware (with a Redis-backed cache in front of this table)
+/// to issue instant 301s during the migration window.
+model SeoRedirect {
+  id            String      @id @default(cuid())
+  siteId        String
+  site          Site        @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  oldPath       String      // e.g. "/anime-watch/old-slug-123"
+  newPath       String      // e.g. "/anime/new-clean-slug"
+  contentType   ContentType?
+  statusCode    Int         @default(301)
+
+  hitCount      Int         @default(0) // observability: confirm redirect is actually being hit
+  lastHitAt     DateTime?
+
+  createdAt     DateTime    @default(now())
+
+  @@unique([siteId, oldPath])
+  @@index([siteId, oldPath])
+  @@map("seo_redirects")
+}
+
+// ==========================================================================
+// INGESTION & LICENSED MEDIA
+// ==========================================================================
+
+/// Represents an authorized upstream source of content — a licensing
+/// partner feed, an internal publishing tool, or a syndication
+/// agreement. Every ingested record traces back to one of these.
+model IngestionSource {
+  id           String   @id @default(cuid())
+  siteId       String
+  site         Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  name         String   // e.g. "Partner Studio X — Licensed Feed"
+  description  String?
+  apiKeyHash   String   @unique // hashed key the partner uses to auth into the ingestion endpoint
+  licenseType  LicenseType
+  licenseRef   String?  // contract/agreement reference number, for audit
+  contactEmail String?
+
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  logs         IngestionLog[]
+  mediaAssets  MediaAsset[]
+
+  @@index([siteId])
+  @@map("ingestion_sources")
+}
+
+/// One ingestion run/event — what was sent, what happened, for audit
+/// and debugging of the partner feed pipeline.
+model IngestionLog {
+  id           String          @id @default(cuid())
+  sourceId     String
+  source       IngestionSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  status       IngestionStatus @default(PENDING)
+  payloadSummary Json?         // sanitized summary, not full raw payload
+  errorMessage String?
+
+  animeId      String?
+  anime        Anime?  @relation("AnimeIngestionLogs", fields: [animeId], references: [id], onDelete: SetNull)
+  mangaId      String?
+  manga        Manga?  @relation("MangaIngestionLogs", fields: [mangaId], references: [id], onDelete: SetNull)
+  novelId      String?
+  novel        Novel?  @relation("NovelIngestionLogs", fields: [novelId], references: [id], onDelete: SetNull)
+
+  startedAt    DateTime @default(now())
+  finishedAt   DateTime?
+
+  @@index([sourceId, startedAt])
+  @@map("ingestion_logs")
+}
+
+/// Every media file (image or video) tracked with explicit licensing
+/// metadata — the audit trail that proves a given asset is authorized
+/// for use, who supplied it, and under what terms.
+model MediaAsset {
+  id           String       @id @default(cuid())
+
+  url          String       @db.Text // CDN-served URL for owned/licensed media
+  mimeType     String
+  width        Int?
+  height       Int?
+  fileSizeBytes Int?
+
+  licenseType  LicenseType
+  sourceId     String?
+  source       IngestionSource? @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  attribution  String?      // required credit line, if license demands it
+  licenseNotes String?
+
+  createdAt    DateTime     @default(now())
+
+  // Reverse relations from the various places a MediaAsset can be used
+  animeCover   Anime?       @relation("AnimeCover")
+  animeBanner  Anime?       @relation("AnimeBanner")
+  episodeThumb Episode?
+  mangaCover   Manga?       @relation("MangaCover")
+  mangaPage    MangaPage?
+  novelCover   Novel?       @relation("NovelCover")
+  userAvatar   User?        @relation("UserAvatar")
+  badgeIcon    Badge?
+  server       Server?
+
+  @@index([sourceId])
+  @@map("media_assets")
+}
